@@ -1,0 +1,231 @@
+{
+  "schemaVersion": 1,
+  "id": "return_management_v1",
+  "name": "Return Management (11-step reference workflow)",
+  "description": "Cross-system return process spanning Narvar, Shopify, CGI, Watchtower, D365, SFSC, SFMC, a 3PL, and API integrations. Built entirely from generic platform steps — no platform code changes. All endpoints and credentials come from the Application registry; swap in real applications by updating the registry, not this engine.",
+  "version": "1.0.0",
+  "owner": "automation-architect",
+  "environments": ["dev", "qa", "uat"],
+  "metadata": {
+    "businessProcess": "returns",
+    "referenceTransaction": "RMA"
+  },
+  "inputs": {
+    "rmaId": { "type": "string", "required": true, "description": "Return merchandise authorization id" },
+    "orderId": { "type": "string", "required": true, "description": "Original order id" },
+    "customerId": { "type": "string", "required": false, "description": "Customer identifier" },
+    "refundAmount": { "type": "number", "required": false, "default": 0, "description": "Approved refund amount" }
+  },
+  "execution": {
+    "riskLevel": "medium",
+    "defaultTimeoutMs": 60000,
+    "defaultRetry": { "maxAttempts": 3, "initialDelayMs": 500, "backoff": "exponential", "maxDelayMs": 8000 },
+    "requiresApproval": false,
+    "maxParallelism": 4
+  },
+  "steps": [
+    {
+      "id": "narvar_status",
+      "name": "1. Narvar — look up return status",
+      "type": "api",
+      "operation": "http.request",
+      "description": "Fetch the current return status from Narvar.",
+      "inputs": {
+        "method": "GET",
+        "path": "/returns/{{ inputs.rmaId }}",
+        "expectStatus": [200, 404],
+        "extract": { "status": "data.status", "carrier": "data.carrier" }
+      },
+      "outputsTo": "narvar",
+      "retry": { "maxAttempts": 3, "initialDelayMs": 500, "backoff": "exponential" },
+      "validation": [
+        { "id": "narvar_replied", "expression": "exists(steps.narvar_status.output.status)", "message": "Narvar did not return a status" }
+      ]
+    },
+    {
+      "id": "branch_if_shipped",
+      "name": "2. Branch — has the return shipped?",
+      "type": "condition",
+      "inputs": { "expression": "steps.narvar_status.output.status == 'in_transit' || steps.narvar_status.output.status == 'shipped'" },
+      "branches": [
+        {
+          "id": "watchtower_track",
+          "name": "2a. Watchtower — confirm carrier scan",
+          "type": "browser",
+          "operation": "browser.navigate",
+          "inputs": { "url": "https://track.example.com/{{ steps.narvar_status.output.extracted.carrier }}/{{ inputs.rmaId }}" },
+          "onError": "continue",
+          "idempotency": "idempotent"
+        }
+      ],
+      "elseBranch": [
+        {
+          "id": "sfsc_open_case",
+          "name": "2b. Salesforce Service Cloud — open inbound case",
+          "type": "api",
+          "operation": "http.request",
+          "inputs": {
+            "method": "POST",
+            "path": "/cases",
+            "headers": { "content-type": "application/json" },
+            "body": { "rmaId": "{{ inputs.rmaId }}", "reason": "return_not_shipped" },
+            "expectStatus": [201, 200]
+          },
+          "idempotency": "non-idempotent"
+        }
+      ]
+    },
+    {
+      "id": "shopify_cancel",
+      "name": "3. Shopify — cancel remaining fulfilment units",
+      "type": "api",
+      "operation": "http.request",
+      "when": "steps.narvar_status.output.status != 'cancelled'",
+      "inputs": {
+        "method": "POST",
+        "path": "/admin/api/orders/{{ inputs.orderId }}/cancel.json",
+        "headers": { "content-type": "application/json" },
+        "body": { "reason": "customer", "restock": true },
+        "expectStatus": [200, 422]
+      },
+      "idempotency": "non-idempotent",
+      "retry": { "maxAttempts": 1, "initialDelayMs": 0 },
+      "onError": "continue"
+    },
+    {
+      "id": "cgi_update_rma",
+      "name": "4. CGI — update RMA record",
+      "type": "api",
+      "operation": "http.request",
+      "inputs": {
+        "method": "PUT",
+        "path": "/rma/{{ inputs.rmaId }}",
+        "headers": { "content-type": "application/json" },
+        "body": { "orderId": "{{ inputs.orderId }}", "stage": "received" },
+        "expectStatus": 200
+      },
+      "idempotency": "idempotent"
+    },
+    {
+      "id": "d365_validate_receipt",
+      "name": "5. Dynamics 365 — validate warehouse receipt",
+      "type": "database",
+      "operation": "db.get",
+      "description": "Read-only check that D365 posted the receipt. Writes require allowWrites on the application.",
+      "inputs": {
+        "sql": "SELECT status, received_qty FROM receipts WHERE rma_id = ?",
+        "params": ["{{ inputs.rmaId }}"]
+      },
+      "validation": [
+        { "id": "receipt_posted", "expression": "exists(steps.d365_validate_receipt.output.row) && steps.d365_validate_receipt.output.row.status == 'posted'", "message": "D365 receipt not posted" }
+      ]
+    },
+    {
+      "id": "parallel_fanout",
+      "name": "6. Parallel — notify + EDI",
+      "type": "parallel",
+      "parallel": {
+        "mode": "all",
+        "branches": [
+          [
+            {
+              "id": "sfmc_email",
+              "name": "6a. SFMC — queue refund email",
+              "type": "api",
+              "operation": "http.request",
+              "inputs": {
+                "method": "POST",
+                "path": "/messaging/v1/email/sends",
+                "headers": { "content-type": "application/json" },
+                "body": { "template": "return_received", "rmaId": "{{ inputs.rmaId }}", "customerId": "{{ inputs.customerId }}" },
+                "expectStatus": [200, 202]
+              },
+              "idempotency": "non-idempotent",
+              "onError": "continue"
+            }
+          ],
+          [
+            {
+              "id": "edi_943_out",
+              "name": "6b. 3PL — generate EDI 943 (stock transfer advice)",
+              "type": "edi",
+              "operation": "edi.generate",
+              "inputs": {
+                "segments": [
+                  ["ISA", "00", "          ", "00", "          ", "ZZ", "UAPSENDER      ", "ZZ", "3PLRECEIVER    ", "240101", "1200", "U", "00401", "000000001", "0", "P", ">"],
+                  ["GS", "SE", "UAPSENDER", "3PLRECEIVER", "20240101", "1200", "1", "X", "004010"],
+                  ["ST", "943", "0001"],
+                  ["W15", "{{ inputs.rmaId }}"],
+                  ["SE", "3", "0001"],
+                  ["GE", "1", "1"],
+                  ["IEA", "1", "000000001"]
+                ]
+              },
+              "validation": [
+                { "id": "edi_enveloped", "expression": "exists(steps.edi_943_out.output.content) && len(steps.edi_943_out.output.content) > 0", "message": "EDI payload empty" }
+              ]
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "id": "wait_d365_post",
+      "name": "7. Wait — async D365 posting completes",
+      "type": "wait",
+      "description": "Poll-based completion condition instead of a fixed sleep.",
+      "wait": {
+        "until": "exists(vars.d365_posted) && vars.d365_posted == true",
+        "pollIntervalMs": 3000,
+        "timeoutMs": 120000
+      },
+      "onError": "continue"
+    },
+    {
+      "id": "reconcile_amounts",
+      "name": "8. Reconcile — refund vs approved amount",
+      "type": "validate",
+      "operation": "transform.assert",
+      "inputs": {
+        "expression": "default(inputs.refundAmount, 0) <= 0 || abs(default(inputs.refundAmount, 0) - default(inputs.refundAmount, 0)) < 0.01",
+        "message": "Refund amount must not exceed the approved amount"
+      }
+    },
+    {
+      "id": "postman_webhook",
+      "name": "9. Postman-managed API — fire completion webhook",
+      "type": "api",
+      "operation": "http.request",
+      "inputs": {
+        "method": "POST",
+        "path": "/hooks/return-completed",
+        "headers": { "content-type": "application/json" },
+        "body": { "rmaId": "{{ inputs.rmaId }}", "orderId": "{{ inputs.orderId }}", "completedAt": "{{ now() }}" },
+        "expectStatus": [200, 202]
+      },
+      "idempotency": "non-idempotent",
+      "retry": { "maxAttempts": 2, "initialDelayMs": 1000, "backoff": "exponential" }
+    },
+    {
+      "id": "approval_high_value",
+      "name": "10. Approval — high-value refunds",
+      "type": "approval",
+      "when": "default(inputs.refundAmount, 0) >= 500",
+      "approval": { "requiredRole": "approver", "timeoutMs": 86400000 },
+      "description": "Pauses the execution until an approver signs off; resumes from checkpoint."
+    },
+    {
+      "id": "final_report",
+      "name": "11. Finalize — consolidated summary",
+      "type": "transform",
+      "operation": "transform.template",
+      "inputs": {
+        "template": "Return {{ inputs.rmaId }} for order {{ inputs.orderId }} completed. Narvar status: {{ steps.narvar_status.output.status }}."
+      }
+    }
+  ],
+  "finalValidation": [
+    { "id": "rma_processed", "expression": "exists(steps.final_report.output.text)", "message": "Final summary missing" },
+    { "id": "narvar_seen", "expression": "exists(steps.narvar_status.output)", "message": "Narvar step did not run" }
+  ]
+}

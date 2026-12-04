@@ -1,0 +1,23 @@
+{
+  "name": "uap",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Universal Secure Enterprise Workflow Automation & Orchestration Platform",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:server": "npm run dev --workspace @uap/server",
+    "dev:web": "npm run dev --workspace @uap/web",
+    "build": "npm run build --workspace @uap/workflow-schema && npm run build --workspace @uap/server && npm run build --workspace @uap/web",
+    "test": "npm run test --workspace @uap/server",
+    "typecheck": "npm run typecheck --workspaces"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43"
+  }
+}

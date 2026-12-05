@@ -12,7 +12,7 @@ data/*.db-shm
 apps/web/dist/
 apps/server/dist/
 packages/workflow-schema/dist/
-reports/
+data/reports/
 .tmp/
 .DS_Store
 playwright-report/

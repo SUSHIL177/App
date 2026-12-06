@@ -1,4 +1,11 @@
 import { AdapterError, type AdapterResult, type AutomationAdapter, type ExecutionContext } from './types.js';
+import {
+  loadPlaywright,
+  resolveLocatorOn,
+  type PwBrowser,
+  type PwModule,
+  type PwPage,
+} from './playwright-loader.js';
 
 /**
  * Browser automation adapter.
@@ -7,11 +14,8 @@ import { AdapterError, type AdapterResult, type AutomationAdapter, type Executio
  * If Playwright is not installed, the adapter runs in MOCK mode so the
  * platform remains fully functional in development and CI without browsers.
  *
- * The mock keeps a small in-memory page model so recorded-style workflows
- * can be dry-run end-to-end.
- *
- * Playwright is loaded dynamically via `import('playwright')` so it stays an
- * optional dependency; structural types below avoid a hard compile-time dep.
+ * Accepts either a legacy `selector` string or a structured `locator`
+ * produced by the browser recorder (see playwright-loader.resolveLocatorOn).
  */
 
 interface MockPage {
@@ -24,54 +28,6 @@ interface MockPage {
 
 const mockPages = new Map<string, MockPage>();
 
-/** Minimal structural view of Playwright's API we rely on. */
-interface PwPage {
-  goto(url: string, opts?: unknown): Promise<{ status(): number | null } | null>;
-  click(sel: string, opts?: unknown): Promise<void>;
-  fill(sel: string, value: string, opts?: unknown): Promise<void>;
-  selectOption(sel: string, value: string): Promise<void>;
-  check(sel: string): Promise<void>;
-  uncheck(sel: string): Promise<void>;
-  textContent(sel: string, opts?: unknown): Promise<string | null>;
-  getAttribute(sel: string, attr: string): Promise<string | null>;
-  press(sel: string, key: string): Promise<void>;
-  waitForSelector(sel: string, opts?: unknown): Promise<unknown>;
-  waitForURL(pred: (url: { href: string }) => boolean, opts?: unknown): Promise<unknown>;
-  waitForTimeout(ms: number): Promise<void>;
-  screenshot(opts?: unknown): Promise<Buffer>;
-  setInputFiles(sel: string, path: string): Promise<void>;
-  url(): string;
-  title(): Promise<string>;
-}
-interface PwContext {
-  newPage(): Promise<PwPage>;
-}
-interface PwBrowser {
-  newContext(): Promise<PwContext>;
-  close(): Promise<void>;
-}
-interface PwBrowserType {
-  launch(opts?: unknown): Promise<PwBrowser>;
-}
-interface PwModule {
-  chromium: PwBrowserType;
-  firefox: PwBrowserType;
-  webkit: PwBrowserType;
-}
-
-let playwrightPromise: Promise<PwModule | null> | null = null;
-
-async function loadPlaywright(): Promise<PwModule | null> {
-  if (!playwrightPromise) {
-    // Non-literal specifier keeps 'playwright' optional for the compiler.
-    const spec = 'playwright';
-    playwrightPromise = import(spec)
-      .then((m) => m as unknown as PwModule)
-      .catch(() => null);
-  }
-  return playwrightPromise;
-}
-
 export class BrowserAdapter implements AutomationAdapter {
   readonly type = 'browser';
 
@@ -80,6 +36,7 @@ export class BrowserAdapter implements AutomationAdapter {
       'browser.navigate', 'browser.click', 'browser.fill', 'browser.select',
       'browser.check', 'browser.getText', 'browser.getAttribute', 'browser.press',
       'browser.screenshot', 'browser.waitFor', 'browser.upload', 'browser.extract',
+      'browser.scroll', 'browser.goBack', 'browser.goForward',
     ];
   }
 
@@ -136,6 +93,9 @@ export class BrowserAdapter implements AutomationAdapter {
       case 'browser.waitFor':
       case 'browser.press':
       case 'browser.upload':
+      case 'browser.scroll':
+      case 'browser.goBack':
+      case 'browser.goForward':
         return { output: { ok: true, mock: true }, metrics: { durationMs: Date.now() - t0 } };
       default:
         throw new AdapterError({ classification: 'config', retryable: false, message: `Unknown browser operation ${operation}` });
@@ -178,7 +138,7 @@ export class BrowserAdapter implements AutomationAdapter {
       const browser = await launcher.launch({ headless });
       const context = await browser.newContext();
       const page = await context.newPage();
-      session = { browser, page };
+      session = { browser, context, page };
       store.set(sessionKey, session);
     }
     const page = session.page;
@@ -190,34 +150,64 @@ export class BrowserAdapter implements AutomationAdapter {
           return { output: { url: page.url(), title: await page.title(), status: res?.status() ?? null }, metrics: { durationMs: Date.now() - t0 } };
         }
         case 'browser.click': {
-          await page.click(String(inputs.selector), { timeout: Number(inputs.timeoutMs ?? 10000) });
-          return { output: { clicked: true }, metrics: { durationMs: Date.now() - t0 } };
+          const { locator, expr } = resolveLocatorOn(page, inputs);
+          await locator.click({ timeout: Number(inputs.timeoutMs ?? 10000) });
+          return { output: { clicked: true, locator: expr, url: page.url() }, metrics: { durationMs: Date.now() - t0 } };
         }
         case 'browser.fill': {
-          await page.fill(String(inputs.selector), String(inputs.value ?? ''), { timeout: Number(inputs.timeoutMs ?? 10000) });
-          return { output: { filled: true }, metrics: { durationMs: Date.now() - t0 } };
+          const { locator, expr } = resolveLocatorOn(page, inputs);
+          await locator.fill(String(inputs.value ?? ''), { timeout: Number(inputs.timeoutMs ?? 10000) });
+          return { output: { filled: true, locator: expr }, metrics: { durationMs: Date.now() - t0 } };
         }
         case 'browser.select': {
-          await page.selectOption(String(inputs.selector), String(inputs.value));
-          return { output: { selected: true }, metrics: { durationMs: Date.now() - t0 } };
+          const { locator, expr } = resolveLocatorOn(page, inputs);
+          await locator.selectOption(String(inputs.value));
+          return { output: { selected: true, locator: expr }, metrics: { durationMs: Date.now() - t0 } };
         }
         case 'browser.check': {
-          const sel = String(inputs.selector);
-          if (inputs.checked === false) await page.uncheck(sel);
-          else await page.check(sel);
-          return { output: { checked: inputs.checked !== false }, metrics: { durationMs: Date.now() - t0 } };
+          const { locator, expr } = resolveLocatorOn(page, inputs);
+          if (inputs.checked === false) await locator.uncheck();
+          else await locator.check();
+          return { output: { checked: inputs.checked !== false, locator: expr }, metrics: { durationMs: Date.now() - t0 } };
         }
         case 'browser.getText': {
-          const text = await page.textContent(String(inputs.selector), { timeout: Number(inputs.timeoutMs ?? 10000) });
-          return { output: { text: (text ?? '').trim() }, metrics: { durationMs: Date.now() - t0 } };
+          const { locator, expr } = resolveLocatorOn(page, inputs);
+          const text = await locator.textContent({ timeout: Number(inputs.timeoutMs ?? 10000) });
+          return { output: { text: (text ?? '').trim(), locator: expr }, metrics: { durationMs: Date.now() - t0 } };
         }
         case 'browser.getAttribute': {
-          const value = await page.getAttribute(String(inputs.selector), String(inputs.attribute));
-          return { output: { value }, metrics: { durationMs: Date.now() - t0 } };
+          const { locator, expr } = resolveLocatorOn(page, inputs);
+          const value = await locator.getAttribute(String(inputs.attribute));
+          return { output: { value, locator: expr }, metrics: { durationMs: Date.now() - t0 } };
         }
         case 'browser.press': {
-          await page.press(String(inputs.selector ?? 'body'), String(inputs.key ?? 'Enter'));
-          return { output: { pressed: true }, metrics: { durationMs: Date.now() - t0 } };
+          const target =
+            inputs.selector || inputs.locator
+              ? resolveLocatorOn(page, inputs)
+              : { locator: page.locator('body'), expr: 'body' };
+          await target.locator.press(String(inputs.key ?? 'Enter'));
+          return { output: { pressed: true, locator: target.expr }, metrics: { durationMs: Date.now() - t0 } };
+        }
+        case 'browser.scroll': {
+          const { locator, expr } = inputs.selector || inputs.locator
+            ? resolveLocatorOn(page, inputs)
+            : { locator: page.locator('body'), expr: 'body' };
+          await locator.scrollIntoViewIfNeeded({ timeout: Number(inputs.timeoutMs ?? 10000) });
+          if (inputs.x !== undefined || inputs.y !== undefined) {
+            await page.evaluate(
+              '([x, y]) => window.scrollTo(x, y)',
+              [Number(inputs.x ?? 0), Number(inputs.y ?? 0)],
+            );
+          }
+          return { output: { scrolled: true, locator: expr }, metrics: { durationMs: Date.now() - t0 } };
+        }
+        case 'browser.goBack': {
+          const res = await page.goBack({ timeout: Number(inputs.timeoutMs ?? 15000) });
+          return { output: { url: page.url(), status: res?.status() ?? null }, metrics: { durationMs: Date.now() - t0 } };
+        }
+        case 'browser.goForward': {
+          const res = await page.goForward({ timeout: Number(inputs.timeoutMs ?? 15000) });
+          return { output: { url: page.url(), status: res?.status() ?? null }, metrics: { durationMs: Date.now() - t0 } };
         }
         case 'browser.waitFor': {
           const timeout = Number(inputs.timeoutMs ?? 15000);
@@ -241,8 +231,9 @@ export class BrowserAdapter implements AutomationAdapter {
           return { output: { path: target, bytes: buf.length }, metrics: { durationMs: Date.now() - t0 } };
         }
         case 'browser.upload': {
-          await page.setInputFiles(String(inputs.selector), String(inputs.filePath));
-          return { output: { uploaded: true }, metrics: { durationMs: Date.now() - t0 } };
+          const { locator, expr } = resolveLocatorOn(page, inputs);
+          await locator.setInputFiles(String(inputs.filePath));
+          return { output: { uploaded: true, locator: expr }, metrics: { durationMs: Date.now() - t0 } };
         }
         case 'browser.extract': {
           const spec = (inputs.fields ?? {}) as Record<string, { selector: string; attribute?: string }>;
@@ -270,6 +261,7 @@ export class BrowserAdapter implements AutomationAdapter {
 
 interface BrowserSession {
   browser: PwBrowser;
+  context: { close(opts?: unknown): Promise<void> };
   page: PwPage;
 }
 
@@ -279,6 +271,11 @@ const browserSessions = new Map<string, BrowserSession>();
 export async function closeBrowserSessions(executionId: string): Promise<void> {
   for (const [key, session] of browserSessions) {
     if (key.includes(executionId)) {
+      try {
+        await session.context.close();
+      } catch {
+        /* already closed */
+      }
       try {
         await session.browser.close();
       } catch {

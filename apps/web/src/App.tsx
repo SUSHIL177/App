@@ -10,12 +10,14 @@ import ExecutionsPage from './pages/ExecutionsPage';
 import ExecutionDetailPage from './pages/ExecutionDetailPage';
 import ReportsPage from './pages/ReportsPage';
 import SecurityPage from './pages/SecurityPage';
+import RecorderPage from './pages/RecorderPage';
 import SettingsPage from './pages/SettingsPage';
 
 const NAV = [
   { to: '/', label: 'Dashboard', icon: '▦' },
   { to: '/applications', label: 'Applications', icon: '▣' },
   { to: '/workflows', label: 'Workflows', icon: '◈' },
+  { to: '/recorder', label: 'Browser Recorder', icon: '⏺' },
   { to: '/executions', label: 'Execution Center', icon: '▶' },
   { to: '/reports', label: 'Reports & Analytics', icon: '☰' },
   { to: '/security', label: 'Security & Audit', icon: '⛨' },
@@ -110,6 +112,7 @@ export default function App() {
       <Route path="/applications" element={<RequireAuth><ApplicationsPage /></RequireAuth>} />
       <Route path="/workflows" element={<RequireAuth><WorkflowsPage /></RequireAuth>} />
       <Route path="/workflows/:id" element={<RequireAuth><WorkflowDetailPage /></RequireAuth>} />
+      <Route path="/recorder" element={<RequireAuth><RecorderPage /></RequireAuth>} />
       <Route path="/executions" element={<RequireAuth><ExecutionsPage /></RequireAuth>} />
       <Route path="/executions/:id" element={<RequireAuth><ExecutionDetailPage /></RequireAuth>} />
       <Route path="/reports" element={<RequireAuth><ReportsPage /></RequireAuth>} />

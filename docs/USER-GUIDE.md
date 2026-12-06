@@ -170,7 +170,56 @@ The dashboard shows totals, success/failure counts, active runs, and a 14-day tr
 
 ---
 
-## 8. Example: the 11-step Return Management workflow
+## 8. Browser Recorder
+
+The Browser Recorder captures real interactions in a controlled Chromium window and turns them into executable UAP workflows.
+
+### 8.1 Setup
+
+```bash
+npm install playwright --workspace @uap/server
+npx playwright install chromium      # one-time browser download
+# recording against localhost (dev only):
+export UAP_RECORDER_ALLOW_PRIVATE=true
+```
+
+The Chromium window opens on the machine running the UAP **server** (not in your browser tab). The dashboard shows a live preview, page URL/title, and recording controls.
+
+### 8.2 Record a workflow
+
+1. **Browser Recorder → enter URL → Open Browser.** Invalid URLs (non-http(s), embedded credentials, private/metadata addresses) are rejected before launch.
+2. **Start Recording.** Step 1 is seeded with a Navigate to the current page.
+3. Interact with the website: clicks, text typing (coalesced into one Fill per field), dropdowns, checkboxes/radios, special keys (Tab/Enter/Escape/arrows), form submissions, link navigation, same-origin iframe actions. Scroll capture is off by default.
+4. **Pause / Resume / Stop** as needed. Events while paused are not captured.
+5. Review the steps table: action, element, generated locator, confidence (`unique` / `ambiguous` / `unverified`).
+
+**Locator priority:** accessible role+name → label → placeholder → text → test id → stable attributes → CSS fallback. Every candidate is *counted against the live page* — a locator is only marked unique when it matches exactly one element; ambiguous matches show a warning and can be edited manually.
+
+**Passwords are never recorded.** Sensitive fields are stored with an empty value and a `sensitive` flag; set the value manually (or later in the step editor) if the replay needs it.
+
+### 8.3 Edit steps
+
+Per step: ✎ edit (action, locator, value, idempotency, description) · ⌕ test locator against the live page · ✓ add assertion (native UAP validation expression) · ⧉ duplicate · ↑↓ reorder · ●/○ enable-disable · ✕ delete.
+
+Clicks and form submissions default to **non-idempotent** (the engine will never blind-retry them). Fills, navigation, and selections default to idempotent.
+
+### 8.4 Save and run
+
+**Save as workflow** → enter workflow id + name → the recorder serializes enabled steps into a schema-v1 UAP workflow (validated before persist, auto-versioned on re-save). Then:
+
+- **Run workflow** (or open it from Workflows) — replay uses the same engine, execution center, recovery, and HTML/JSON reports as any other workflow.
+- Failed replay steps show the exact locator, error classification, and Playwright message for troubleshooting.
+
+### 8.5 Session rules
+
+- Sessions expire after 30 minutes idle (`UAP_RECORDER_TTL_MINUTES`) and browsers are closed automatically.
+- Only the creator (or an admin) can control a session.
+- **Close browser** tears down the Chromium process; recorded steps remain until the session is swept.
+- All lifecycle actions appear in the Security & Audit trail.
+
+---
+
+## 9. Example: the 11-step Return Management workflow
 
 `examples/return-management.workflow.json` demonstrates a realistic cross-system process:
 
@@ -190,7 +239,7 @@ The dashboard shows totals, success/failure counts, active runs, and a 14-day tr
 
 ---
 
-## 9. Troubleshooting
+## 10. Troubleshooting
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
@@ -207,7 +256,7 @@ The dashboard shows totals, success/failure counts, active runs, and a 14-day tr
 
 ---
 
-## 10. Getting help from the code
+## 11. Getting help from the code
 
 - Architecture: `docs/ARCHITECTURE.md`
 - Schema: `docs/WORKFLOW-SCHEMA.md`

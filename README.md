@@ -178,6 +178,33 @@ See **docs/ARCHITECTURE.md** for the complete 20-point architecture document.
 
 ---
 
+## Browser Recorder
+
+Record real browser interactions and save them as native UAP workflows:
+
+1. Navigate to **Browser Recorder** in the dashboard.
+2. Enter a URL (http/https) → **Open Browser** — a controlled Chromium window opens on the server machine.
+3. **Start Recording**, interact with the site (clicks, typing, dropdowns, checkboxes, navigation, iframe actions).
+4. Watch steps appear live with generated locators (role → label → placeholder → text → testid → stable attrs → CSS), each validated for uniqueness against the live page.
+5. Edit / reorder / disable / duplicate steps, test locators, attach assertions.
+6. **Save as workflow** → schema-valid, versioned UAP workflow.
+7. **Run workflow** → executes through the existing engine; monitor in Execution Center; generate HTML/JSON reports.
+
+Security: no external AI; password values are never recorded; navigation is SSRF-guarded and honors `UAP_EGRESS_ALLOWLIST`; sessions expire and are cleaned up; every lifecycle action is audited; browsers launch via Playwright pipe (no exposed debug port).
+
+Setup (real browser required):
+
+```bash
+npm install playwright --workspace @uap/server
+npx playwright install chromium
+# optional: allow recording against localhost during development
+export UAP_RECORDER_ALLOW_PRIVATE=true
+```
+
+Without Playwright the recorder returns a clear 501 error; regular workflow *replay* still falls back to the browser adapter's mock mode as before.
+
+API reference: **docs/API.md** § Browser Recorder.
+
 ## First real workflow: Return Management
 
 `examples/return-management.workflow.json` implements the 11-step return process (Narvar → branch → Shopify → CGI → D365 → parallel SFMC/EDI-943 → async wait → reconciliation → webhook → approval → summary) **entirely from generic steps**. It is a configuration, not a code change — exactly how every other business process should be built.

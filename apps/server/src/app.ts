@@ -5,6 +5,7 @@ import { applicationsRouter } from './http/routes/applications.js';
 import { workflowsRouter } from './http/routes/workflows.js';
 import { executionsRouter } from './http/routes/executions.js';
 import { rulesRouter } from './http/routes/rules.js';
+import { recorderRouter } from './http/routes/recorder.js';
 import { reportsRouter, securityRouter, systemRouter } from './http/routes/system.js';
 import { errorHandler } from './http/middleware.js';
 import { logger } from './logger.js';
@@ -27,6 +28,7 @@ export function createApp(): express.Express {
   app.use('/api/workflows', workflowsRouter);
   app.use('/api/executions', executionsRouter);
   app.use('/api/rules', rulesRouter);
+  app.use('/api/browser-recorder', recorderRouter);
   app.use('/api/security', securityRouter);
   app.use('/api/reports', reportsRouter);
 

@@ -260,9 +260,16 @@ Aggregate analytics: `/api/executions/stats/overview` powers dashboard cards + 1
 - React GUI: Dashboard, Applications, Workflows (+JSON editor), Workflow detail/execute, Execution center (live), Execution detail (approve/cancel/recover/report), Reports, Security (audit + e-stop), Settings (users/roles/adapters)
 - Example 11-step Return Management workflow (config-only)
 
+**Browser Recorder (Phase 3 increment, implemented):**
+- `recorder/` service owns headed-Chromium sessions (Playwright pipe — no debug port), context-level `exposeBinding` + init-script instrumentation captures meaningful DOM events (click/fill/select/check/press/submit/scroll/upload) with duplicate coalescing
+- Locator engine builds role→label→placeholder→text→testid→stable-attr→CSS candidates from live element snapshots and **validates match counts against the live page** before claiming uniqueness
+- Serializer emits native schema-v1 workflows (`type: browser`, structured `inputs.locator`) that run on the unmodified engine via the extended browser adapter
+- URL policy blocks non-http(s), embedded credentials, private/metadata addresses (DNS-resolved) and honors the egress allowlist; navigation attempts are re-checked via `context.route`
+- Sessions: ownership checks, TTL sweeper, shutdown cleanup, audit events; password values never persisted
+
 **Explicitly deferred (identified, not pretended):**
 - Visual drag-and-drop canvas (JSON editor is the MVP authoring surface; React Flow canvas is Phase 3)
-- Browser recorder (Phase 3)
+- ~~Browser recorder~~ → **implemented** (see above); still deferred: Firefox/WebKit recording, cross-origin iframes, CDP codegen export
 - Scheduler UI + cron runner (API-triggered and manual exist; scheduler is Phase 4)
 - Postman collection importer (API adapter already covers the request shapes)
 - SSO, distributed agents, connector marketplace (Phase 7)

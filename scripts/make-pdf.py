@@ -209,7 +209,10 @@ def md_to_flowables(md: str, styles):
         mn = re.match(r"^(\d+)\.\s+(.*)$", stripped)
         if mn:
             flush_bullets()
-            out.append(Paragraph(md_inline(f"<b>{mn.group(1)}.</b> {mn.group(2)}", styles), styles["body"]))
+            # escape/markdown-convert the body FIRST, then wrap the number in
+            # bold tags (md_inline escapes raw HTML, so it must run first)
+            body = md_inline(mn.group(2), styles)
+            out.append(Paragraph(f"<b>{mn.group(1)}.</b> {body}", styles["body"]))
             i += 1
             continue
 
